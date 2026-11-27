@@ -190,3 +190,9 @@ uv run hex_tiles.py art.svg --accent 1.0          # accent stands 1 mm taller: a
 | `infra/` | CloudFormation: `ecr.yaml` (image repo), `app.yaml` (everything else) |
 | `deploy.sh`, `Dockerfile`, `requirements-lambda.txt` | build and deploy |
 | `docs/ARCHITECTURE.md` | how it fits together and why |
+
+## License
+
+The code is [MIT](LICENSE). The AWS Architecture Icons are not part of this
+repository or its license; they remain © Amazon Web Services under the
+[AWS Architecture Icons terms](https://aws.amazon.com/architecture/icons/).
