@@ -68,7 +68,9 @@ The shape is **locked to the standard tile** so every tile on the wall fits.
   entries to another browser (the same format as recovery links).
 - **Stale entries.** The admin page flags entries that share a service and a name;
   a "printing" entry whose twin is already printed is marked **likely stale**.
-  **Delete** removes one. Deleting an owner frees the claim.
+  **Fix it** merges them into one entry: the claim if any had it, printed if any
+  was printed, kept by the browser that updated one most recently. **Delete**
+  removes a single entry; deleting an owner frees the claim.
 - **Leaderboard.** Top 10 builders by tiles printed, then tiles in progress.
   Names are grouped case-insensitively.
 - **Privacy.** Names are public. The optional contact field is shown only to

@@ -58,16 +58,20 @@ const $ = sel => document.querySelector(sel);
 const listEl = $("#service-list");
 
 function renderCategories() {
-  const cats = ["All", ...new Set(state.services.map(s => s.category).sort())];
-  $("#categories").replaceChildren(...cats.map(c => {
-    const b = document.createElement("button");
-    b.className = "chip" + (c === state.category ? " on" : "");
-    b.textContent = c;
-    b.setAttribute("role", "tab");
-    b.setAttribute("aria-selected", c === state.category);
-    b.onclick = () => { state.category = c; renderCategories(); renderList(); };
-    return b;
-  }));
+  const count = {};
+  for (const s of state.services) count[s.category] = (count[s.category] || 0) + 1;
+  const cats = Object.keys(count).sort();
+  const sel = $("#categories");
+  sel.replaceChildren(
+    new Option(`All families (${state.services.length})`, "All"),
+    ...cats.map(c => new Option(`${c} (${count[c]})`, c)));
+  sel.value = state.category;
+  sel.classList.toggle("on", state.category !== "All");
+  sel.onchange = () => {
+    state.category = sel.value;
+    sel.classList.toggle("on", state.category !== "All");
+    renderList();
+  };
 }
 
 /* Short names people search by. Most come from the name's initials

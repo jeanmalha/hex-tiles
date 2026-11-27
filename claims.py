@@ -109,6 +109,13 @@ class SqliteStore:
             self.db.execute("UPDATE entries SET token_hash = ? WHERE id = ?", (token_hash, int(entry["id"])))
             self.db.commit()
 
+    def merge(self, keep: dict, drop: list[dict], role: str, status: str, contact: str) -> None:
+        with self.lock, self.db:  # one transaction
+            for d in drop:  # first, so the unique owner index is free for `keep`
+                self.db.execute("DELETE FROM entries WHERE id = ?", (int(d["id"]),))
+            self.db.execute("UPDATE entries SET role = ?, status = ?, contact = ?, updated_at = ? WHERE id = ?",
+                            (role, status, contact, time.time(), int(keep["id"])))
+
     def delete(self, entry: dict) -> None:
         with self.lock:
             self.db.execute("DELETE FROM entries WHERE id = ?", (int(entry["id"]),))
@@ -179,6 +186,27 @@ class DynamoStore:
         self.table.update_item(
             Key={"pk": f"E#{entry['id']}"}, ConditionExpression="attribute_exists(pk)",
             UpdateExpression="SET token_hash = :h", ExpressionAttributeValues={":h": token_hash})
+
+    def merge(self, keep: dict, drop: list[dict], role: str, status: str, contact: str) -> None:
+        """One transaction: update `keep`, delete `drop`, and move the owner lock to
+        `keep` if the claim was on one of the dropped entries."""
+        ops = [{"Update": {
+            "TableName": self.name, "Key": {"pk": f"E#{keep['id']}"},
+            "ConditionExpression": "attribute_exists(pk)",
+            "UpdateExpression": "SET #r = :r, #s = :s, contact = :c, updated_at = :t",
+            "ExpressionAttributeNames": {"#r": "role", "#s": "status"},
+            "ExpressionAttributeValues": {":r": role, ":s": status, ":c": contact,
+                                          ":t": Decimal(str(time.time()))}}}]
+        ops += [{"Delete": {"TableName": self.name, "Key": {"pk": f"E#{d['id']}"},
+                            "ConditionExpression": "attribute_exists(pk)"}} for d in drop]
+        old_owner = next((d for d in drop if d["role"] == "owner"), None)
+        if old_owner:
+            ops.append({"Update": {
+                "TableName": self.name, "Key": {"pk": f"O#{keep['service']}"},
+                "ConditionExpression": "entry_id = :old",
+                "UpdateExpression": "SET entry_id = :new",
+                "ExpressionAttributeValues": {":old": old_owner["id"], ":new": keep["id"]}}})
+        self.client.transact_write_items(TransactItems=ops)
 
     def delete(self, entry: dict) -> None:
         ops = [{"Delete": {"TableName": self.name, "Key": {"pk": f"E#{entry['id']}"}}}]
@@ -417,6 +445,9 @@ def admin_page(key: str | None = None, dups: bool = False):
     _check_admin(key)
     rows = _all_rows()
     dup = _duplicates(rows)
+    groups = defaultdict(list)
+    for r in rows:
+        groups[(r["service"], r["name"].casefold())].append(r)
     shown = [r for r in rows if r["id"] in dup] if dups else rows
     e = html.escape
     k = e(key or "")
@@ -426,12 +457,24 @@ def admin_page(key: str | None = None, dups: bool = False):
         stale = hint and hint.startswith("likely stale")
         what = f"{r['name']} · {r['service']} · {r['role']} · {r['status']}"
         warn = " This releases the claim, so someone else can claim the service." if r["role"] == "owner" else ""
+        group = groups.get((r["service"], r["name"].casefold()), [])
+        fix = ""
+        if len(group) > 1:
+            keep, role, status = _merge_plan(group)
+            plan = (f"Merge {len(group)} entries for {r['name']} on {r['service']} into one: "
+                    f"{'claim' if role == 'owner' else 'builder'}, {status}. "
+                    f"The browser that last updated one (at {_fmt_time(keep['updated_at'])}) keeps it; "
+                    f"other browsers lose it.")
+            ids = ",".join(g["id"] for g in group)
+            fix = (f"<form method='post' action='/admin/merge?ids={e(ids)}&amp;key={k}{'&amp;dups=1' if dups else ''}'"
+                   f" data-plan='{e(plan)}' onsubmit='return confirm(this.dataset.plan)'>"
+                   f"<button class='fix'>Fix it</button></form>")
         return (
             f"<tr class='{'stale' if stale else ''}'><td>{e(r['service'])}</td><td>{e(r['role'])}</td>"
             f"<td class='{e(r['status'])}'>{e(r['status'])}</td>"
             f"<td>{e(r['name'])}{f' <span class=dup>{e(hint)}</span>' if hint else ''}</td>"
             f"<td>{e(r['contact'])}</td><td>{_fmt_time(r['updated_at'])}</td>"
-            f"<td class='acts'><form method='post' action='/admin/entries/{e(r['id'])}/recover?key={k}'>"
+            f"<td class='acts'>{fix}<form method='post' action='/admin/entries/{e(r['id'])}/recover?key={k}'>"
             f"<button title='Make a link that hands this entry back to whoever opens it'>Recovery link</button></form>"
             f"<form method='post' action='/admin/entries/{e(r['id'])}/delete?key={k}{'&amp;dups=1' if dups else ''}'"
             f" data-what='{e(what)}' data-warn='{e(warn)}' onsubmit='return confirmDelete(this)'>"
@@ -449,7 +492,7 @@ def admin_page(key: str | None = None, dups: bool = False):
  table{{border-collapse:collapse;width:100%}} th,td{{text-align:left;padding:6px 10px;border-bottom:1px solid #2a3036}}
  th{{color:#8b9198;font-weight:500}} .printed{{color:#7bd389}} .printing{{color:#ffb347}} a{{color:#ff9900}}
  .wrap{{overflow-x:auto}} button{{font:inherit;background:#22272c;color:#ece8df;border:1px solid #3a4148;border-radius:6px;padding:3px 8px;cursor:pointer}}
- .acts{{white-space:nowrap}} .acts form{{display:inline;margin-right:6px}} button.del{{color:#ff8a80;border-color:#5a3434}}
+ .acts{{white-space:nowrap}} .acts form{{display:inline;margin-right:6px}} button.del{{color:#ff8a80;border-color:#5a3434}} button.fix{{background:#ff9900;color:#111;border-color:#ff9900;font-weight:600}}
  .dup{{font-size:12px;color:#ffb347;margin-left:6px}} tr.stale td{{background:#2a2115}}
 </style>
 <script>function confirmDelete(f){{return confirm("Delete this entry permanently?\n\n"+f.dataset.what+"\n"+f.dataset.warn);}}</script>
@@ -458,6 +501,37 @@ def admin_page(key: str | None = None, dups: bool = False):
 <div class="wrap"><table><tr><th>Service</th><th>Role</th><th>Status</th><th>Name</th><th>Contact</th><th>Updated</th><th></th></tr>
 {body}</table></div>"""
     return HTMLResponse(page, headers=NO_STORE)
+
+
+def _merge_plan(group: list[dict]) -> tuple[dict, str, str]:
+    """Which entry survives a merge, and with what role and status.
+
+    The survivor is the most recently updated entry: its token is the one a
+    browser used last, so that browser keeps control. It takes the claim if any
+    entry had it, and counts as printed if any entry was printed."""
+    keep = max(group, key=lambda r: (r["updated_at"], r["created_at"]))
+    role = "owner" if any(r["role"] == "owner" for r in group) else "builder"
+    status = "printed" if any(r["status"] == "printed" for r in group) else "printing"
+    return keep, role, status
+
+
+@router.post("/admin/merge")
+def admin_merge(ids: str, key: str | None = None, dups: bool = False):
+    """Merge duplicate entries (same service, same name) into one. See _merge_plan."""
+    _check_admin(key)
+    group = [r for r in (store.get(i) for i in dict.fromkeys(ids.split(","))) if r]
+    if len(group) < 2:
+        raise HTTPException(409, "nothing to merge: the entries changed, go back and reload")
+    if len({(r["service"], r["name"].casefold()) for r in group}) != 1:
+        raise HTTPException(422, "only entries with the same service and name can be merged")
+    keep, role, status = _merge_plan(group)
+    drop = [r for r in group if r["id"] != keep["id"]]
+    contact = keep["contact"] or next((r["contact"] for r in sorted(drop, key=lambda r: -r["updated_at"])
+                                       if r["contact"]), "")
+    store.merge(keep, drop, role, status, contact)
+    print(f"admin merged {[d['id'] for d in drop]} into {keep['id']}: {keep['service']} {role} {status}")
+    back = f"/admin?key={urllib.parse.quote(key or '')}" + ("&dups=1" if dups else "")
+    return RedirectResponse(back, status_code=303, headers=NO_STORE)
 
 
 @router.post("/admin/entries/{entry_id}/delete")

@@ -80,14 +80,21 @@ button { cursor: pointer; }
 .search input::placeholder { color: var(--dim); }
 .search kbd { font: 11px var(--mono); color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
 
-.chips { display: flex; gap: 6px; overflow-x: auto; padding: 12px 0 10px; scrollbar-width: none; flex: none; }
-.chips::-webkit-scrollbar { display: none; }
-.chip {
-  flex: none; border: 1px solid var(--line); background: transparent; border-radius: 99px;
-  padding: 4px 10px; font: 500 11.5px var(--mono); color: var(--muted); white-space: nowrap;
+.category { position: relative; display: block; margin: 10px 0; flex: none; }
+.category select {
+  appearance: none; -webkit-appearance: none; width: 100%; height: 36px; padding: 0 34px 0 12px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r);
+  font: 500 12px var(--mono); color: var(--muted); cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.chip:hover { color: var(--text); border-color: var(--muted); }
-.chip.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.category select:hover { border-color: var(--muted); color: var(--text); }
+.category select:focus-visible { outline: 0; border-color: var(--f2); }
+.category select.on { color: var(--text); border-color: var(--text); }
+.category select option { background: var(--panel); color: var(--text); }
+.category svg {
+  position: absolute; right: 11px; top: 50%; width: 14px; height: 14px; margin-top: -7px; pointer-events: none;
+  fill: none; stroke: var(--muted); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
 
 /* ───────────── service list ───────────── */
 .service-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; align-content: start; }

@@ -63,7 +63,11 @@
         <button data-filter="claimed">Claimed</button>
         <button data-filter="printed">Printed</button>
       </div>
-      <div id="categories" class="chips" role="tablist" aria-label="Categories"></div>
+      <label class="category">
+        <span class="visually-hidden">Service family</span>
+        <select id="categories"></select>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+      </label>
       <div id="service-list" class="service-list" role="listbox" aria-label="Services"></div>
       <p id="service-count" class="count"></p>
     </aside>
