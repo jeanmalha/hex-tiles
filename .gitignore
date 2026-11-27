@@ -1,0 +1,18 @@
+# Secrets and claims data (admin keys, origin secret, recovery links, SQLite DB)
+data/
+
+# AWS Architecture Icons: © AWS, import them with import_icons.py (see README)
+icons/aws/
+icons/Arch_*.svg
+agentcore-icon/
+
+# Build output
+out/
+
+# Python / tooling
+.venv/
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store

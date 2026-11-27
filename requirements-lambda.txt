@@ -1,0 +1,11 @@
+# Runtime deps for the Lambda image (no matplotlib: previews are CLI-only)
+svgelements
+shapely>=2
+trimesh
+mapbox-earcut
+numpy
+networkx
+lxml
+fastapi
+uvicorn
+boto3

@@ -1,0 +1,450 @@
+"""Claims: who is printing which service tile.
+
+One person can *claim* a service (the owner). Anyone else can add themselves as a
+*builder* who is also printing it. Either can later mark their print as printed.
+
+There are no accounts: creating an entry returns a random token, which the
+browser keeps and sends back to update or withdraw that entry. Only a hash of
+the token is stored.
+
+Contact details are optional and never sent to the public API; they're only
+visible on the admin page / CSV, at /admin?key=<HEX_ADMIN_KEY>. Without that
+env var (local runs) a key is generated once into data/admin_key.
+
+Storage: DynamoDB when HEX_TABLE is set (production), otherwise SQLite in
+data/claims.db (local).
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import html
+import io
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from collections import defaultdict, deque
+from decimal import Decimal
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter, Header, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field, field_validator
+
+DATA_DIR = Path(os.environ.get("HEX_DATA", Path(__file__).parent / "data"))
+ADMIN_KEY = os.environ.get("HEX_ADMIN_KEY", "")
+KEY_FILE = DATA_DIR / "admin_key"
+
+Status = Literal["printing", "printed"]
+Role = Literal["owner", "builder"]
+
+
+class OwnerTaken(Exception):
+    """Someone already owns this service."""
+
+
+# ---------------------------------------------------------------- storage
+class SqliteStore:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            PRAGMA journal_mode = WAL;
+            CREATE TABLE IF NOT EXISTS entries (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                service    TEXT NOT NULL,
+                role       TEXT NOT NULL CHECK (role IN ('owner', 'builder')),
+                status     TEXT NOT NULL CHECK (status IN ('printing', 'printed')),
+                name       TEXT NOT NULL,
+                contact    TEXT NOT NULL DEFAULT '',
+                token_hash TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            -- at most one owner per service
+            CREATE UNIQUE INDEX IF NOT EXISTS one_owner ON entries(service) WHERE role = 'owner';
+        """)
+
+    @staticmethod
+    def _row(r: sqlite3.Row) -> dict:
+        return {**dict(r), "id": str(r["id"])}
+
+    def all(self) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM entries ORDER BY created_at").fetchall()
+        return [self._row(r) for r in rows]
+
+    def get(self, entry_id: str) -> dict | None:
+        if not entry_id.isdigit():
+            return None
+        with self.lock:
+            r = self.db.execute("SELECT * FROM entries WHERE id = ?", (int(entry_id),)).fetchone()
+        return self._row(r) if r else None
+
+    def create(self, e: dict) -> str:
+        with self.lock:
+            try:
+                cur = self.db.execute(
+                    "INSERT INTO entries (service, role, status, name, contact, token_hash, created_at, updated_at)"
+                    " VALUES (:service, :role, :status, :name, :contact, :token_hash, :created_at, :updated_at)", e)
+                self.db.commit()
+            except sqlite3.IntegrityError as ex:
+                raise OwnerTaken from ex
+        return str(cur.lastrowid)
+
+    def set_status(self, entry: dict, status: str) -> None:
+        with self.lock:
+            self.db.execute("UPDATE entries SET status = ?, updated_at = ? WHERE id = ?",
+                            (status, time.time(), int(entry["id"])))
+            self.db.commit()
+
+    def set_token(self, entry: dict, token_hash: str) -> None:
+        with self.lock:
+            self.db.execute("UPDATE entries SET token_hash = ? WHERE id = ?", (token_hash, int(entry["id"])))
+            self.db.commit()
+
+    def delete(self, entry: dict) -> None:
+        with self.lock:
+            self.db.execute("DELETE FROM entries WHERE id = ?", (int(entry["id"]),))
+            self.db.commit()
+
+
+class DynamoStore:
+    """Single table, partition key `pk`:
+
+    - ``E#<id>``       one item per entry (owner or builder)
+    - ``O#<service>``  owner lock: written in the same transaction as the owner's
+                       entry with attribute_not_exists, so a service can only be
+                       claimed once even with concurrent requests.
+    """
+
+    def __init__(self, table: str):
+        import boto3
+
+        self.table = boto3.resource("dynamodb").Table(table)
+        self.client = self.table.meta.client  # accepts plain Python types for this table
+        self.name = table
+
+    @staticmethod
+    def _out(item: dict) -> dict:
+        return {k: float(v) if isinstance(v, Decimal) else v for k, v in item.items() if k != "pk"}
+
+    def all(self) -> list[dict]:
+        items, kw = [], {}
+        while True:
+            # Strongly consistent so the board always includes writes that just happened.
+            page = self.table.scan(FilterExpression="begins_with(pk, :e)", ConsistentRead=True,
+                                   ExpressionAttributeValues={":e": "E#"}, **kw)
+            items += page["Items"]
+            if "LastEvaluatedKey" not in page:
+                break
+            kw["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+        return sorted((self._out(i) for i in items), key=lambda r: r["created_at"])
+
+    def get(self, entry_id: str) -> dict | None:
+        item = self.table.get_item(Key={"pk": f"E#{entry_id}"}, ConsistentRead=True).get("Item")
+        return self._out(item) if item else None
+
+    def create(self, e: dict) -> str:
+        entry_id = secrets.token_hex(8)
+        item = {"pk": f"E#{entry_id}", "id": entry_id,
+                **{k: Decimal(str(v)) if isinstance(v, float) else v for k, v in e.items()}}
+        if e["role"] != "owner":
+            self.table.put_item(Item=item, ConditionExpression="attribute_not_exists(pk)")
+            return entry_id
+        try:
+            self.client.transact_write_items(TransactItems=[
+                {"Put": {"TableName": self.name, "ConditionExpression": "attribute_not_exists(pk)",
+                         "Item": {"pk": f"O#{e['service']}", "entry_id": entry_id}}},
+                {"Put": {"TableName": self.name, "Item": item}},
+            ])
+        except self.client.exceptions.TransactionCanceledException as ex:
+            raise OwnerTaken from ex
+        return entry_id
+
+    def set_status(self, entry: dict, status: str) -> None:
+        self.table.update_item(
+            Key={"pk": f"E#{entry['id']}"}, ConditionExpression="attribute_exists(pk)",
+            UpdateExpression="SET #s = :s, updated_at = :t",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":s": status, ":t": Decimal(str(time.time()))})
+
+    def set_token(self, entry: dict, token_hash: str) -> None:
+        self.table.update_item(
+            Key={"pk": f"E#{entry['id']}"}, ConditionExpression="attribute_exists(pk)",
+            UpdateExpression="SET token_hash = :h", ExpressionAttributeValues={":h": token_hash})
+
+    def delete(self, entry: dict) -> None:
+        ops = [{"Delete": {"TableName": self.name, "Key": {"pk": f"E#{entry['id']}"}}}]
+        if entry["role"] == "owner":
+            ops.append({"Delete": {"TableName": self.name, "Key": {"pk": f"O#{entry['service']}"},
+                                   "ConditionExpression": "entry_id = :id",
+                                   "ExpressionAttributeValues": {":id": entry["id"]}}})
+        self.client.transact_write_items(TransactItems=ops)
+
+
+store: SqliteStore | DynamoStore | None = None
+_known_services: set[str] = set()
+
+
+def init(services: set[str]) -> None:
+    global store, ADMIN_KEY
+    _known_services.update(services)
+    table = os.environ.get("HEX_TABLE")
+    store = DynamoStore(table) if table else SqliteStore(DATA_DIR / "claims.db")
+    if not ADMIN_KEY:
+        if table:
+            raise RuntimeError("HEX_ADMIN_KEY must be set when using DynamoDB")
+        # Local run without a configured key: make one once and keep it next to the database.
+        if not KEY_FILE.exists():
+            KEY_FILE.write_text(secrets.token_urlsafe(18))
+            KEY_FILE.chmod(0o600)
+        ADMIN_KEY = KEY_FILE.read_text().strip()
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+# ---------------------------------------------------------------- rate limit
+_hits: dict[str, deque] = defaultdict(deque)
+_hits_lock = threading.Lock()
+
+
+def client_ip(request: Request) -> str:
+    # Behind CloudFront the real viewer is in CloudFront-Viewer-Address ("ip:port").
+    # app.py only accepts requests that came through CloudFront when deployed.
+    viewer = request.headers.get("cloudfront-viewer-address")
+    if viewer:
+        return viewer.rsplit(":", 1)[0]
+    return request.client.host if request.client else "?"
+
+
+def _rate_limit(request: Request, limit: int = 30, window: float = 600) -> None:
+    """Cap writes per client IP (30 per 10 minutes). In-memory, so per server instance."""
+    ip = client_ip(request)
+    now = time.monotonic()
+    with _hits_lock:
+        q = _hits[ip]
+        while q and now - q[0] > window:
+            q.popleft()
+        if len(q) >= limit:
+            raise HTTPException(429, "Too many changes from this address. Try again in a few minutes.")
+        q.append(now)
+
+
+# ---------------------------------------------------------------- models
+class NewEntry(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    contact: str = Field("", max_length=120)
+    status: Status = "printing"
+
+    @field_validator("name", "contact")
+    @classmethod
+    def _clean(cls, v: str) -> str:
+        v = " ".join(v.split())  # collapse whitespace / strip control chars like newlines
+        return "".join(ch for ch in v if ch.isprintable())
+
+    @field_validator("name")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        if not v:
+            raise ValueError("name can't be blank")
+        return v
+
+
+class StatusUpdate(BaseModel):
+    status: Status
+
+
+# ---------------------------------------------------------------- router
+router = APIRouter()
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _public(row: dict) -> dict:
+    return {"id": row["id"], "name": row["name"], "status": row["status"], "since": row["updated_at"]}
+
+
+@router.get("/api/board")
+def board(response: Response):
+    """Every service that has activity, plus totals. No contact details.
+
+    Cached for a few seconds at CloudFront so many open pages polling at once
+    cost one Lambda call; clients add ?fresh=<n> after their own changes."""
+    response.headers["Cache-Control"] = "public, max-age=5"
+    rows = store.all()
+    out: dict[str, dict] = {}
+    for r in rows:
+        s = out.setdefault(r["service"], {"owner": None, "builders": [], "printing": 0, "printed": 0})
+        if r["role"] == "owner":
+            s["owner"] = _public(r)
+        else:
+            s["builders"].append(_public(r))
+        s[r["status"]] += 1
+    return {"services": out, "totals": {
+        "services": len(_known_services),
+        "claimed": sum(1 for s in out.values() if s["owner"]),
+        "printed_services": sum(1 for s in out.values() if s["printed"]),
+        "builders": len({r["name"].lower() for r in rows}),
+        "prints": sum(s["printed"] for s in out.values()),
+    }, "leaders": _leaders(rows)}
+
+
+def _leaders(rows: list[dict], top: int = 10) -> list[dict]:
+    """Builders ranked by tiles printed, then tiles in progress, then who joined first.
+
+    No accounts, so entries are grouped by name (case-insensitive); the first
+    spelling seen is the one shown. Rows arrive oldest first."""
+    agg: dict[str, dict] = {}
+    for r in rows:
+        a = agg.setdefault(r["name"].casefold(), {"name": r["name"], "printed": 0, "printing": 0,
+                                                   "first": r["created_at"]})
+        a[r["status"]] += 1
+    ranked = sorted(agg.values(), key=lambda a: (-a["printed"], -a["printing"], a["first"]))[:top]
+    return [{"name": a["name"], "printed": a["printed"], "printing": a["printing"]} for a in ranked]
+
+
+def _create(service: str, role: Role, body: NewEntry) -> dict:
+    if service not in _known_services:
+        raise HTTPException(404, "unknown service")
+    token = secrets.token_urlsafe(24)
+    now = time.time()
+    try:
+        entry_id = store.create({"service": service, "role": role, "status": body.status,
+                                 "name": body.name, "contact": body.contact,
+                                 "token_hash": _hash(token), "created_at": now, "updated_at": now})
+    except OwnerTaken:
+        raise HTTPException(409, "Someone has just claimed this service. You can still print one too.")
+    return {"id": entry_id, "token": token, "role": role, "service": service}
+
+
+@router.post("/api/services/{service}/claim", status_code=201)
+def claim(service: str, body: NewEntry, request: Request):
+    _rate_limit(request)
+    return _create(service, "owner", body)
+
+
+@router.post("/api/services/{service}/builders", status_code=201)
+def add_builder(service: str, body: NewEntry, request: Request):
+    _rate_limit(request)
+    return _create(service, "builder", body)
+
+
+def _own(entry_id: str, token: str | None) -> dict:
+    row = store.get(entry_id)
+    if not row:
+        raise HTTPException(404, "entry not found")
+    if not token or not secrets.compare_digest(row["token_hash"], _hash(token)):
+        raise HTTPException(403, "this entry was made from another browser")
+    return row
+
+
+@router.patch("/api/entries/{entry_id}")
+def update(entry_id: str, body: StatusUpdate, request: Request,
+           x_entry_token: str | None = Header(default=None)):
+    _rate_limit(request)
+    store.set_status(_own(entry_id, x_entry_token), body.status)
+    return {"ok": True}
+
+
+@router.delete("/api/entries/{entry_id}", status_code=204)
+def withdraw(entry_id: str, request: Request, x_entry_token: str | None = Header(default=None)):
+    _rate_limit(request)
+    store.delete(_own(entry_id, x_entry_token))
+    return Response(status_code=204)
+
+
+# ---------------------------------------------------------------- admin
+def _check_admin(key: str | None) -> None:
+    if not ADMIN_KEY:
+        raise HTTPException(404)
+    if not key or not secrets.compare_digest(key, ADMIN_KEY):
+        raise HTTPException(403, "wrong admin key")
+
+
+def _all_rows() -> list[dict]:
+    return sorted(store.all(), key=lambda r: (r["service"], r["role"] != "owner", r["created_at"]))
+
+
+COLS = ["id", "service", "role", "status", "name", "contact", "created_at", "updated_at"]
+
+
+def _fmt_time(t: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t))
+
+
+@router.get("/admin/claims.csv")
+def admin_csv(key: str | None = None):
+    _check_admin(key)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(COLS)
+    for r in _all_rows():
+        w.writerow([r["id"], r["service"], r["role"], r["status"], r["name"], r["contact"],
+                    _fmt_time(r["created_at"]), _fmt_time(r["updated_at"])])
+    return Response(buf.getvalue(), media_type="text/csv", headers={
+        **NO_STORE, "Content-Disposition": 'attachment; filename="hex-tile-claims.csv"'})
+
+
+@router.get("/admin", response_class=HTMLResponse)
+def admin_page(key: str | None = None):
+    _check_admin(key)
+    rows = _all_rows()
+    e = html.escape
+    body = "".join(
+        f"<tr><td>{e(r['service'])}</td><td>{e(r['role'])}</td><td class='{e(r['status'])}'>{e(r['status'])}</td>"
+        f"<td>{e(r['name'])}</td><td>{e(r['contact'])}</td><td>{_fmt_time(r['updated_at'])}</td>"
+        f"<td><form method='post' action='/admin/entries/{e(r['id'])}/recover?key={e(key or '')}'>"
+        f"<button title='Make a link that hands this entry back to whoever opens it'>Recovery link</button></form></td></tr>"
+        for r in rows)
+    page = f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Claims admin</title><meta name="robots" content="noindex">
+<style>
+ body{{font:14px/1.4 ui-sans-serif,system-ui;margin:24px;background:#0e1012;color:#ece8df}}
+ table{{border-collapse:collapse;width:100%}} th,td{{text-align:left;padding:6px 10px;border-bottom:1px solid #2a3036}}
+ th{{color:#8b9198;font-weight:500}} .printed{{color:#7bd389}} .printing{{color:#ffb347}} a{{color:#ff9900}}
+ .wrap{{overflow-x:auto}} button{{font:inherit;background:#22272c;color:#ece8df;border:1px solid #3a4148;border-radius:6px;padding:3px 8px;cursor:pointer}}
+</style>
+<h1>Claims · {len(rows)} entries</h1>
+<p><a href="/admin/claims.csv?key={e(key or '')}">Download CSV</a></p>
+<div class="wrap"><table><tr><th>Service</th><th>Role</th><th>Status</th><th>Name</th><th>Contact</th><th>Updated</th><th></th></tr>
+{body}</table></div>"""
+    return HTMLResponse(page, headers=NO_STORE)
+
+
+@router.post("/admin/entries/{entry_id}/recover", response_class=HTMLResponse)
+def admin_recover(entry_id: str, key: str | None = None):
+    """Give an entry a new token and show a link that binds it to whoever opens it.
+
+    For people who lost their browser's token (cleared storage, new device...).
+    The old token stops working. The token is in the URL fragment, so it isn't
+    sent to the server or written to access logs when the link is opened."""
+    _check_admin(key)
+    row = store.get(entry_id)
+    if not row:
+        raise HTTPException(404, "entry not found")
+    token = secrets.token_urlsafe(24)
+    store.set_token(row, _hash(token))
+    e = html.escape
+    frag = f"#recover={row['id']}.{token}"
+    page = f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recovery link</title><meta name="robots" content="noindex">
+<style>body{{font:14px/1.5 ui-sans-serif,system-ui;margin:24px;background:#0e1012;color:#ece8df;max-width:720px}}
+input{{width:100%;font:13px ui-monospace,monospace;padding:8px;background:#181b1f;color:#ece8df;border:1px solid #3a4148;border-radius:6px}}
+a{{color:#ff9900}}</style>
+<h1>Recovery link</h1>
+<p><b>{e(row['name'])}</b> · {e(row['service'])} · {e(row['role'])} · {e(row['status'])}</p>
+<p>Send this to them. Opening it hands the entry to that browser; any older link or browser for this
+entry stops working.</p>
+<input id="l" readonly value="{e(frag)}" onclick="this.select()">
+<script>const l=document.getElementById("l"); l.value=location.origin+"/"+l.value;</script>
+<p>Several entries for the same person can share one link: join the parts after
+<code>recover=</code> with commas.</p>
+<p><a href="/admin?key={e(key or '')}">Back to claims</a></p>"""
+    return HTMLResponse(page, headers=NO_STORE)

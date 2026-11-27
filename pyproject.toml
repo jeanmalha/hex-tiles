@@ -1,0 +1,20 @@
+[project]
+name = "hex-tiles"
+version = "0.1.0"
+description = "Interlocking hexagonal 3D-printable wall tiles with AWS service icons"
+requires-python = ">=3.10"
+dependencies = [
+    "svgelements",
+    "shapely>=2",
+    "trimesh",
+    "mapbox-earcut",
+    "numpy",
+    "matplotlib",
+    "networkx",
+    "lxml",
+    "fastapi",
+    "uvicorn[standard]",
+]
+
+[tool.uv]
+package = false

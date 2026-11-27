@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hex Tile Works</title>
+  <meta name="description" content="Build interlocking, 3D-printable hexagonal wall tiles from AWS service icons.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 3h14l8 13-8 13H9L1 16z' fill='none' stroke='%23ff9900' stroke-width='3'/%3E%3C/svg%3E">
+  <script type="importmap">
+    { "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <div class="app">
+    <!-- ───────────────────────── services ───────────────────────── -->
+    <aside class="panel services" aria-label="Choose a service">
+      <header class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M9 3h14l8 13-8 13H9L1 16z"/></svg>
+        <div>
+          <h1>Hex Tile Works</h1>
+          <p>interlocking wall tiles · AWS icons</p>
+        </div>
+      </header>
+
+      <section class="drive" aria-label="Call to builders progress">
+        <div class="drive-head"><b>Call to builders</b><span id="drive-count">—</span></div>
+        <div class="drive-bar" aria-hidden="true"><i id="drive-claimed"></i><i id="drive-printed"></i></div>
+        <div class="drive-legend"><span><i class="k-printed"></i><b id="drive-printed-n">0</b> printed</span>
+          <span><i class="k-claimed"></i><b id="drive-claimed-n">0</b> claimed</span>
+          <span id="drive-builders"></span></div>
+        <details class="leaders" id="leaders" hidden>
+          <summary>Leaderboard</summary>
+          <ol id="leaders-list"></ol>
+        </details>
+      </section>
+
+      <div class="step"><span>01</span>Service</div>
+      <label class="search">
+        <span class="visually-hidden">Search services</span>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg>
+        <input id="search" type="search" placeholder="Search 300+ services — S3, SQS, EKS…" autocomplete="off" spellcheck="false">
+        <kbd>/</kbd>
+      </label>
+      <div class="seg wide status-filter" role="group" aria-label="Claim status">
+        <button data-filter="all" class="on">All</button>
+        <button data-filter="open">Unclaimed</button>
+        <button data-filter="claimed">Claimed</button>
+        <button data-filter="printed">Printed</button>
+      </div>
+      <div id="categories" class="chips" role="tablist" aria-label="Categories"></div>
+      <div id="service-list" class="service-list" role="listbox" aria-label="Services"></div>
+      <p id="service-count" class="count"></p>
+    </aside>
+
+    <!-- ───────────────────────── viewer ───────────────────────── -->
+    <main class="stage">
+      <div id="viewer" class="viewer" aria-label="3D preview of the tile"></div>
+      <div class="stage-head">
+        <img id="stage-icon" alt="" width="44" height="44">
+        <div>
+          <p id="stage-category" class="eyebrow">—</p>
+          <h2 id="stage-name">Pick a service</h2>
+        </div>
+      </div>
+      <section id="crew" class="crew" aria-live="polite" hidden></section>
+      <div class="stage-tools">
+        <div class="seg" role="group" aria-label="Preview layout">
+          <button data-layout="single" class="on">Single</button>
+          <button data-layout="cluster">Cluster ×3</button>
+        </div>
+        <div class="seg" role="group" aria-label="Camera">
+          <button data-cam="angle" class="on">Angle</button>
+          <button data-cam="top">Top</button>
+        </div>
+      </div>
+      <div id="status" class="status" role="status" aria-live="polite"><i></i><span>Ready</span></div>
+      <dl class="readout">
+        <div><dt>Footprint</dt><dd id="ro-size">—</dd></div>
+        <div><dt>Height</dt><dd id="ro-height">—</dd></div>
+        <div><dt>Filament</dt><dd id="ro-grams">—</dd></div>
+        <div><dt>Parts</dt><dd id="ro-pieces">—</dd></div>
+      </dl>
+    </main>
+
+    <!-- ───────────────────────── settings ───────────────────────── -->
+    <aside class="panel settings" aria-label="Tile settings">
+      <div class="step"><span>02</span>Shape</div>
+      <div id="lockbar" class="lockbar">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg>
+        <p><b>Standard tile</b><span>Locked so every tile on the wall matches.</span></p>
+        <button type="button" id="lock-toggle">Customize</button>
+      </div>
+      <fieldset id="shape" class="shape" disabled>
+      <legend class="visually-hidden">Tile shape</legend>
+      <div class="seg wide" role="group" aria-label="Style">
+        <button data-style="skeleton" class="on">Skeleton</button>
+        <button data-style="raised">Solid + relief</button>
+      </div>
+      <p class="hint" id="style-hint">Open-work: only the rim, logo and thin bridges remain.</p>
+
+      <div id="sliders" class="sliders"></div>
+      <p class="hint">Keep <b>Tile size</b> and <b>Joint clearance</b> the same across a set so every tile locks to every other.</p>
+      </fieldset>
+
+      <div class="step"><span>03</span>Filament</div>
+      <div class="filaments">
+        <div class="filament">
+          <div class="fil-head"><span class="spool" id="spool1"></span><div><b>Colour 1</b><small>bridges · base</small></div></div>
+          <div class="swatches" id="sw1" role="radiogroup" aria-label="Colour 1"></div>
+        </div>
+        <div class="filament">
+          <div class="fil-head"><span class="spool" id="spool2"></span><div><b>Colour 2</b><small>rim · logo</small></div></div>
+          <div class="swatches" id="sw2" role="radiogroup" aria-label="Colour 2"></div>
+        </div>
+      </div>
+
+      <div class="step"><span>04</span>Print</div>
+      <div class="print-grid">
+        <label>Layer height
+          <select id="lh">
+            <option>0.08</option><option>0.12</option><option>0.16</option>
+            <option selected>0.20</option><option>0.24</option><option>0.28</option>
+          </select>
+        </label>
+        <label>First layer
+          <select id="flh">
+            <option>0.12</option><option>0.16</option><option selected>0.20</option>
+            <option>0.24</option><option>0.28</option><option>0.30</option>
+          </select>
+        </label>
+      </div>
+      <div id="pause" class="pause"></div>
+
+      <div class="downloads">
+        <a id="dl-stl" class="btn primary" download>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m-4-4 4 4 4-4M4 16h12"/></svg>
+          Download STL <small>pause &amp; swap</small>
+        </a>
+        <a id="dl-3mf" class="btn" download>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m-4-4 4 4 4-4M4 16h12"/></svg>
+          Download 3MF <small>2 parts · AMS / MMU</small>
+        </a>
+      </div>
+      <p class="fine">Icons © Amazon Web Services, from the AWS Architecture Icons set.</p>
+    </aside>
+  </div>
+  <dialog id="claim-dialog" class="claim-dialog" aria-labelledby="cd-title">
+    <form method="dialog" id="claim-form">
+      <p class="eyebrow" id="cd-eyebrow">Claim</p>
+      <h3 id="cd-title">Claim this tile</h3>
+      <p class="cd-lead" id="cd-lead"></p>
+      <label>Your name <small>shown on the page</small>
+        <input name="name" required maxlength="40" autocomplete="nickname" placeholder="e.g. Jean M.">
+      </label>
+      <label>Contact <small>optional · only the organiser sees it</small>
+        <input name="contact" maxlength="120" autocomplete="email" placeholder="email or @handle">
+      </label>
+      <fieldset>
+        <legend class="visually-hidden">Status</legend>
+        <label class="radio"><input type="radio" name="status" value="printing" checked><span><b>I'm going to print it</b><small>you can mark it printed later</small></span></label>
+        <label class="radio"><input type="radio" name="status" value="printed"><span><b>I've already printed it</b><small>nice — count it</small></span></label>
+      </fieldset>
+      <p class="cd-error" id="cd-error" role="alert"></p>
+      <div class="cd-actions">
+        <button type="button" class="btn" id="cd-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="cd-submit">Claim it</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="custom-dialog" class="claim-dialog" aria-labelledby="cu-title">
+    <form method="dialog">
+      <p class="eyebrow">Heads up</p>
+      <h3 id="cu-title">This isn't the ask for this build</h3>
+      <p class="cd-lead">The call to builders uses one standard tile so every print locks into the same wall
+        and the rims line up. Custom sizes, heights or joints won't fit the others.</p>
+      <p class="cd-lead">You're welcome to experiment for your own projects — just print the
+        <b>standard tile</b> for the wall.</p>
+      <div class="cd-actions">
+        <button value="custom" class="btn">Customize anyway</button>
+        <button value="keep" class="btn primary" autofocus>Keep the standard</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

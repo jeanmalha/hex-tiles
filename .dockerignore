@@ -1,0 +1,8 @@
+*
+!Dockerfile
+!requirements-lambda.txt
+!hex_tiles.py
+!claims.py
+!app.py
+!web/**
+!icons/aws/**
