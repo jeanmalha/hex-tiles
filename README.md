@@ -63,6 +63,12 @@ The shape is **locked to the standard tile** so every tile on the wall fits.
   opens the admin page and presses **Recovery link** for that entry. Opening
   the link hands the entry back and stops the old token working. To recover
   several entries at once, join the parts after `recover=` with commas.
+- **My prints.** A panel lists every entry this browser holds, with one-tap
+  **Mark printed**. **Use on another device** copies a link that moves the
+  entries to another browser (the same format as recovery links).
+- **Stale entries.** The admin page flags entries that share a service and a name;
+  a "printing" entry whose twin is already printed is marked **likely stale**.
+  **Delete** removes one. Deleting an owner frees the claim.
 - **Leaderboard.** Top 10 builders by tiles printed, then tiles in progress.
   Names are grouped case-insensitively.
 - **Privacy.** Names are public. The optional contact field is shown only to
