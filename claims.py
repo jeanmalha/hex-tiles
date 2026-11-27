@@ -25,13 +25,14 @@ import secrets
 import sqlite3
 import threading
 import time
+import urllib.parse
 from collections import defaultdict, deque
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 
 DATA_DIR = Path(os.environ.get("HEX_DATA", Path(__file__).parent / "data"))
@@ -392,17 +393,55 @@ def admin_csv(key: str | None = None):
         **NO_STORE, "Content-Disposition": 'attachment; filename="hex-tile-claims.csv"'})
 
 
+def _duplicates(rows: list[dict]) -> dict[str, str]:
+    """Entries that share a service and a name (case-insensitive) with another entry.
+
+    Returns {entry id: hint}. Usually someone joined twice, or claimed it on one
+    device and joined on another; the stale one is the one still "printing"."""
+    groups = defaultdict(list)
+    for r in rows:
+        groups[(r["service"], r["name"].casefold())].append(r)
+    out = {}
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        printed = any(r["status"] == "printed" for r in group)
+        for r in group:
+            out[r["id"]] = ("likely stale: same name already printed" if printed and r["status"] == "printing"
+                            else f"same name ×{len(group)}")
+    return out
+
+
 @router.get("/admin", response_class=HTMLResponse)
-def admin_page(key: str | None = None):
+def admin_page(key: str | None = None, dups: bool = False):
     _check_admin(key)
     rows = _all_rows()
+    dup = _duplicates(rows)
+    shown = [r for r in rows if r["id"] in dup] if dups else rows
     e = html.escape
-    body = "".join(
-        f"<tr><td>{e(r['service'])}</td><td>{e(r['role'])}</td><td class='{e(r['status'])}'>{e(r['status'])}</td>"
-        f"<td>{e(r['name'])}</td><td>{e(r['contact'])}</td><td>{_fmt_time(r['updated_at'])}</td>"
-        f"<td><form method='post' action='/admin/entries/{e(r['id'])}/recover?key={e(key or '')}'>"
-        f"<button title='Make a link that hands this entry back to whoever opens it'>Recovery link</button></form></td></tr>"
-        for r in rows)
+    k = e(key or "")
+
+    def row_html(r: dict) -> str:
+        hint = dup.get(r["id"])
+        stale = hint and hint.startswith("likely stale")
+        what = f"{r['name']} · {r['service']} · {r['role']} · {r['status']}"
+        warn = " This releases the claim, so someone else can claim the service." if r["role"] == "owner" else ""
+        return (
+            f"<tr class='{'stale' if stale else ''}'><td>{e(r['service'])}</td><td>{e(r['role'])}</td>"
+            f"<td class='{e(r['status'])}'>{e(r['status'])}</td>"
+            f"<td>{e(r['name'])}{f' <span class=dup>{e(hint)}</span>' if hint else ''}</td>"
+            f"<td>{e(r['contact'])}</td><td>{_fmt_time(r['updated_at'])}</td>"
+            f"<td class='acts'><form method='post' action='/admin/entries/{e(r['id'])}/recover?key={k}'>"
+            f"<button title='Make a link that hands this entry back to whoever opens it'>Recovery link</button></form>"
+            f"<form method='post' action='/admin/entries/{e(r['id'])}/delete?key={k}{'&amp;dups=1' if dups else ''}'"
+            f" data-what='{e(what)}' data-warn='{e(warn)}' onsubmit='return confirmDelete(this)'>"
+            f"<button class='del'>Delete</button></form></td></tr>")
+
+    body = "".join(row_html(r) for r in shown)
+    n_dup = len(dup)
+    dup_link = (f"<a href='/admin?key={k}'>Show all</a>" if dups else
+                f"<a href='/admin?key={k}&amp;dups=1'>Show {n_dup} possible duplicate{'s' if n_dup != 1 else ''}</a>"
+                if n_dup else "No duplicates")
     page = f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Claims admin</title><meta name="robots" content="noindex">
 <style>
@@ -410,12 +449,27 @@ def admin_page(key: str | None = None):
  table{{border-collapse:collapse;width:100%}} th,td{{text-align:left;padding:6px 10px;border-bottom:1px solid #2a3036}}
  th{{color:#8b9198;font-weight:500}} .printed{{color:#7bd389}} .printing{{color:#ffb347}} a{{color:#ff9900}}
  .wrap{{overflow-x:auto}} button{{font:inherit;background:#22272c;color:#ece8df;border:1px solid #3a4148;border-radius:6px;padding:3px 8px;cursor:pointer}}
+ .acts{{white-space:nowrap}} .acts form{{display:inline;margin-right:6px}} button.del{{color:#ff8a80;border-color:#5a3434}}
+ .dup{{font-size:12px;color:#ffb347;margin-left:6px}} tr.stale td{{background:#2a2115}}
 </style>
+<script>function confirmDelete(f){{return confirm("Delete this entry permanently?\n\n"+f.dataset.what+"\n"+f.dataset.warn);}}</script>
 <h1>Claims · {len(rows)} entries</h1>
-<p><a href="/admin/claims.csv?key={e(key or '')}">Download CSV</a></p>
+<p><a href="/admin/claims.csv?key={k}">Download CSV</a> · {dup_link}</p>
 <div class="wrap"><table><tr><th>Service</th><th>Role</th><th>Status</th><th>Name</th><th>Contact</th><th>Updated</th><th></th></tr>
 {body}</table></div>"""
     return HTMLResponse(page, headers=NO_STORE)
+
+
+@router.post("/admin/entries/{entry_id}/delete")
+def admin_delete(entry_id: str, key: str | None = None, dups: bool = False):
+    """Delete an entry (stale or duplicate). Deleting an owner frees the claim."""
+    _check_admin(key)
+    row = store.get(entry_id)
+    if row:  # already gone is fine: e.g. a double-submitted form
+        store.delete(row)
+        print(f"admin deleted entry {row['id']}: {row['service']} {row['role']} {row['status']}")
+    back = f"/admin?key={urllib.parse.quote(key or '')}" + ("&dups=1" if dups else "")
+    return RedirectResponse(back, status_code=303, headers=NO_STORE)
 
 
 @router.post("/admin/entries/{entry_id}/recover", response_class=HTMLResponse)

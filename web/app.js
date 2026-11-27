@@ -161,6 +161,7 @@ function selectService(id) {
   applyColours();
   writeUrl();   // keep ?s= so a reload or a shared link opens this service
   renderCrew();
+  renderMine();
   rebuild();
 }
 
@@ -679,6 +680,59 @@ function esc(str) {
 
 function myEntriesFor(id) { return mine.filter(m => m.service === id); }
 
+// The board's row for one of my entries (null if the board doesn't list it yet / any more).
+function boardRow(entry) {
+  const b = info(entry.service);
+  if (!b) return null;
+  return b.owner?.id === entry.id ? b.owner : b.builders.find(x => x.id === entry.id) || null;
+}
+
+/* My prints: every entry this browser holds a token for. */
+function renderMine() {
+  const box = $("#mine");
+  const rows = mine.map(m => ({ m, row: boardRow(m), s: state.byId[m.service] })).filter(x => x.row && x.s);
+  box.hidden = !rows.length;
+  if (!rows.length) return;
+  // Still printing first, then by name.
+  rows.sort((a, b) => (a.row.status === "printed") - (b.row.status === "printed") || a.s.name.localeCompare(b.s.name));
+  const done = rows.filter(x => x.row.status === "printed").length;
+  $("#mine-count").textContent = `${done} / ${rows.length} printed`;
+  $("#mine-list").innerHTML = rows.map(({ m, row, s }) => {
+    const owner = info(m.service).owner?.id === m.id;
+    const on = state.service?.id === s.id ? " on" : "";
+    return `<li class="${row.status}${on}">
+      <button type="button" class="mine-svc" data-open="${esc(s.id)}" title="Open ${esc(s.name)}">
+        <img src="/api/icons/${encodeURIComponent(s.id)}.svg" alt="" width="26" height="26" loading="lazy">
+        <span><b>${esc(s.name)}</b><small>${owner ? "your claim" : "joined"}</small></span>
+      </button>
+      ${row.status === "printed"
+        ? `<span class="done" title="Printed">✓ printed</span>`
+        : `<button type="button" class="mark" data-mark="${esc(m.id)}">Mark printed</button>`}
+    </li>`;
+  }).join("");
+  for (const b of box.querySelectorAll("[data-open]")) b.onclick = () => selectService(b.dataset.open);
+  for (const b of box.querySelectorAll("[data-mark]")) b.onclick = () => {
+    b.disabled = true;
+    b.textContent = "Saving…";
+    setStatus(mine.find(m => m.id === b.dataset.mark), "printed");
+  };
+}
+
+// A link that hands these entries to another browser, same format as the organiser's
+// recovery links. The tokens sit in the fragment, so they never reach the server or logs.
+$("#mine-link").onclick = async () => {
+  const held = mine.filter(m => boardRow(m));
+  const url = `${location.origin}/#recover=${held.map(m => `${m.id}.${m.token}`).join(",")}`;
+  const note = $("#mine-note");
+  try {
+    await navigator.clipboard.writeText(url);
+    note.textContent = "Link copied. Open it on your other device. Anyone with it can update these entries, so keep it to yourself.";
+  } catch {
+    note.innerHTML = `Copy this link to your other device (keep it private):<input readonly value="${esc(url)}">`;
+    note.querySelector("input").select();
+  }
+};
+
 function renderCrew() {
   const el = $("#crew");
   const s = state.service;
@@ -751,6 +805,7 @@ async function loadBoard(fresh = false) {
   if (state.filter !== "all") renderList();
   else for (const el of listEl.querySelectorAll(".svc")) decorate(el, el.dataset.id);
   renderCrew();
+  renderMine();
 }
 
 let claimRole = "owner";

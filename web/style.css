@@ -323,6 +323,47 @@ button { cursor: pointer; }
 }
 .leaders .lb i { position: absolute; inset: 0 auto 0 0; border-radius: 99px; background: var(--printed); z-index: 1; }
 .leaders .lb i.p { background: var(--claimed); opacity: .45; z-index: 0; }
+/* my prints */
+.mine {
+  border: 1px solid var(--line); border-radius: var(--r); padding: 12px 12px 10px; margin: -10px 0 22px;
+  background: var(--panel-2);
+}
+.mine-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.mine-head b { font-weight: 800; font-stretch: 125%; text-transform: uppercase; font-size: 12px; letter-spacing: .06em; }
+.mine-head span { font: 500 12px var(--mono); color: var(--muted); }
+.mine ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; max-height: 260px; overflow-y: auto; }
+.mine li {
+  display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 4px; border-radius: 8px;
+  border: 1px solid transparent;
+}
+.mine li.on { border-color: var(--line); background: var(--panel); }
+.mine-svc {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; text-align: left;
+  background: none; border: 0; padding: 0;
+}
+.mine-svc img { flex: none; border-radius: 5px; }
+.mine-svc span { min-width: 0; display: grid; }
+.mine-svc b { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mine-svc small { font: 10.5px var(--mono); color: var(--muted); }
+.mine-svc:hover b { color: var(--f2); }
+.mine .mark {
+  flex: none; font: 600 11px var(--mono); padding: 5px 8px; border-radius: 6px;
+  background: var(--f2); color: var(--on-f2, #111); border: 0;
+}
+.mine .mark:disabled { opacity: .6; cursor: default; }
+.mine .done { flex: none; font: 600 11px var(--mono); color: var(--printed); padding: 5px 2px; }
+.mine-foot { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.mine-foot button {
+  background: none; border: 0; padding: 0; font: 600 11px var(--mono); color: var(--muted);
+  text-transform: uppercase; letter-spacing: .08em;
+}
+.mine-foot button:hover { color: var(--text); }
+.mine-foot p { margin: 6px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+.mine-foot p:empty { display: none; }
+.mine-foot input {
+  display: block; width: 100%; margin-top: 6px; padding: 6px; font: 11px var(--mono);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+}
 .status-filter { margin-top: 10px; }
 .status-filter button { padding: 5px 4px; font-size: 11.5px; }
 
