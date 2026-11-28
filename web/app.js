@@ -380,6 +380,34 @@ const viewer = (() => {
   controls.minDistance = 60;
   controls.maxDistance = 1400;
 
+  // Wheel zoom with a speed limit. Some mice and trackpads (momentum scrolling, free-spin
+  // wheels) send huge scroll deltas, and OrbitControls applies all of it, so the lightest
+  // touch ran to the zoom limit. Here wheel input is summed per animation frame and spent
+  // from a small budget: a single notch zooms in full, but a sustained burst is held to
+  // about 2x per second and the excess is dropped, so it can't run away. This listener
+  // runs first (capture phase on the parent) and keeps the event from OrbitControls.
+  // Touch pinch-zoom is untouched.
+  const WHEEL_RATE = 0.0005;     // log-zoom per pixel: one 100 px mouse notch ≈ 5%
+  const WHEEL_BUDGET = 0.06;     // most zoom available at once (~6%)
+  const WHEEL_REFILL = 0.012;    // budget regained per frame (~2x per second sustained)
+  let wheelZoom = 0, wheelBudget = WHEEL_BUDGET;
+  host.addEventListener("wheel", e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);  // lines / pages -> px
+    wheelZoom += px * WHEEL_RATE * (e.ctrlKey ? 4 : 1);   // ctrlKey = trackpad pinch: small deltas
+  }, { passive: false, capture: true });
+  function applyWheelZoom() {
+    wheelBudget = Math.min(WHEEL_BUDGET, wheelBudget + WHEEL_REFILL);
+    if (!wheelZoom) return;
+    const step = THREE.MathUtils.clamp(wheelZoom, -wheelBudget, wheelBudget);
+    wheelBudget -= Math.abs(step);
+    wheelZoom = 0;
+    const offset = camera.position.clone().sub(controls.target);
+    const dist = THREE.MathUtils.clamp(offset.length() * Math.exp(step), controls.minDistance, controls.maxDistance);
+    camera.position.copy(controls.target).add(offset.setLength(dist));
+  }
+
   scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x2a2118, 0.9));
   const key = new THREE.DirectionalLight(0xffffff, 2.2);
   key.position.set(-140, 260, 160);
@@ -485,6 +513,7 @@ const viewer = (() => {
     if (spin >= 0 && geoms && state.cam === "angle" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
       group.rotation.z += 0.0018; // gentle turntable until the user grabs it
     }
+    applyWheelZoom();
     controls.update();
     renderer.render(scene, camera);
   })();
