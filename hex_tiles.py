@@ -69,6 +69,59 @@ def tile_outline(flat: float, neck: float, head: float, depth: float,
     return shape
 
 
+# Multi-cell tiles: several grid cells fused into one piece, for big artwork. Cell
+# centres sit on the same grid as single tiles (neighbour i is `flat` away at 30 + 60*i
+# deg), and every outer edge keeps the tab or slot its cell would have, so a
+# multi-cell tile locks into the wall exactly like that many single tiles.
+CLUSTERS = {
+    1: [()],                          # a single tile
+    2: [(), (0,)],                    # domino
+    3: [(), (0,), (1,)],              # triangle: three mutually touching cells
+    7: [(), *[(i,) for i in range(6)]],  # flower: centre + ring
+}
+
+
+def cluster_cells(flat: float, cells: int) -> list[tuple[float, float]]:
+    """Cell centres (steps along neighbour directions), recentred on their centroid."""
+    pts = []
+    for steps in CLUSTERS[cells]:
+        x = sum(flat * math.cos(math.radians(30 + 60 * i)) for i in steps)
+        y = sum(flat * math.sin(math.radians(30 + 60 * i)) for i in steps)
+        pts.append((x, y))
+    cx, cy = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+    return [(x - cx, y - cy) for x, y in pts]
+
+
+def cluster_shape(flat: float, cells: int) -> Polygon:
+    """The fused plain hexagons (no joints)."""
+    if cells == 1:
+        return hexagon(flat)
+    hexes = [affinity.translate(hexagon(flat), x, y) for x, y in cluster_cells(flat, cells)]
+    # Snap to a micron grid so shared edges fuse exactly (no slivers, no growth).
+    return shapely.set_precision(unary_union([shapely.set_precision(h, 1e-6) for h in hexes]), 1e-6)
+
+
+def cluster_outline(flat: float, cells: int, neck: float, head: float, depth: float,
+                    clearance: float, fillet: float) -> Polygon:
+    """Outline of a multi-cell tile: tabs on outer edges 0/2/4, slots on 1/3/5."""
+    if cells == 1:
+        return tile_outline(flat, neck, head, depth, clearance, fillet)
+    centres = cluster_cells(flat, cells)
+    tab = dovetail(neck, head, depth, fillet)
+    slot = affinity.scale(tab, yfact=-1, origin=(0, 0)).buffer(clearance, join_style="mitre")
+    slot = affinity.translate(slot, 0, 0.01)
+    tabs, slots = [], []
+    for x, y in centres:
+        for i in range(6):
+            a = math.radians(30 + 60 * i)
+            nx, ny = x + flat * math.cos(a), y + flat * math.sin(a)
+            if any(math.hypot(nx - cx, ny - cy) < 1e-6 for cx, cy in centres):
+                continue  # shared with another cell of this tile: no joint
+            piece = place_on_edge(tab if i % 2 == 0 else slot, flat, i)
+            (tabs if i % 2 == 0 else slots).append(affinity.translate(piece, x, y))
+    return unary_union([cluster_shape(flat, cells), *tabs]).difference(unary_union(slots))
+
+
 # ---------------------------------------------------------------- svg glyph
 def _subpath_points(sub, samples: int = 24) -> list[tuple[float, float]]:
     pts = []
@@ -140,11 +193,12 @@ def _bar(p, q, width):
 
 
 def skeleton(outline, glyph, flat: float, rim: float, bridge: float, spokes: int,
-             into_frame: bool = False):
+             into_frame: bool = False, shape=None):
     """Open-work tile: a frame band following the outline, the glyph strokes,
     and bridges holding every stroke to the frame (watch-skeleton look)."""
     # Opening follows the slots (frame wraps around them) but stays solid in the tabs.
-    hole = outline.buffer(-rim, join_style="round").intersection(hexagon(flat).buffer(-rim))
+    hexa = hexagon(flat) if shape is None else shape   # the plain tile shape, without joints
+    hole = outline.buffer(-rim, join_style="round").intersection(hexa.buffer(-rim))
     hole = max(_parts(hole), key=lambda g: g.area)
     frame = outline.difference(hole)
     # Keep the glyph inside the opening; small overlap so it fuses with bridges.
@@ -208,7 +262,6 @@ def skeleton(outline, glyph, flat: float, rim: float, bridge: float, spokes: int
     # root fills the gap the slot leaves in the neighbour's band, so both rims
     # read as one continuous line. The rest of the tab, the band wrapping each
     # slot, and the bridges stay at base height.
-    hexa = hexagon(flat)
     band = hexa.difference(hexa.buffer(-rim, join_style="mitre"))
     tab_roots = hexa.buffer(rim, join_style="mitre").difference(hexa)
     raised = unary_union([band, tab_roots, glyph]).intersection(body)
@@ -279,6 +332,9 @@ class TileOptions:
     spokes: int = 6             # skeleton radial bridges
     into_frame: bool = False    # skeleton: strokes that run past the opening join the frame
     accent: float = 1.0         # extra height of class="accent" artwork (third colour), mm
+    cells: int = 1              # grid cells fused into one tile: 1, 2 (domino), 3 (triangle), 7 (flower)
+    logo_dx: float = 0.0        # move the artwork from the tile's centre, mm
+    logo_dy: float = 0.0
 
     def resolved_min_line(self) -> float:
         if self.min_line is not None:
@@ -324,18 +380,22 @@ def mesh_bytes(mesh: trimesh.Trimesh, file_type: str = "stl") -> bytes:
 
 
 def build_tile(svg: Path, opts: TileOptions = TileOptions()) -> Tile:
-    outline = tile_outline(opts.flat, opts.neck, opts.head, opts.depth, opts.clearance, fillet=0.6)
+    outline = cluster_outline(opts.flat, opts.cells, opts.neck, opts.head, opts.depth, opts.clearance, fillet=0.6)
     glyph, accent = fit(load_glyph(svg), opts.logo, load_glyph(svg, accent_only=True))
+    if opts.logo_dx or opts.logo_dy:
+        glyph = affinity.translate(glyph, opts.logo_dx, opts.logo_dy)
+        accent = None if accent is None else affinity.translate(accent, opts.logo_dx, opts.logo_dy)
     if opts.resolved_min_line():
         glyph = glyph.buffer(opts.resolved_min_line(), join_style="round")
         if accent is not None:
             accent = accent.buffer(opts.resolved_min_line(), join_style="round")
     if opts.style == "skeleton":
-        base2d, top2d = skeleton(outline, glyph, opts.flat, opts.rim, opts.bridge, opts.spokes, opts.into_frame)
+        base2d, top2d = skeleton(outline, glyph, opts.flat, opts.rim, opts.bridge, opts.spokes, opts.into_frame,
+                                 shape=None if opts.cells == 1 else cluster_shape(opts.flat, opts.cells))
     elif opts.style == "raised":
         # Solid plate; the logo stands on it with the same raised rim (and tab
         # roots) as skeleton tiles, so the wall's hex lines run through this tile too.
-        hexa = hexagon(opts.flat)
+        hexa = cluster_shape(opts.flat, opts.cells)
         band = hexa.difference(hexa.buffer(-opts.rim, join_style="mitre"))
         tab_roots = hexa.buffer(opts.rim, join_style="mitre").difference(hexa)
         art = glyph.intersection(hexa.buffer(-opts.rim - 1.5, join_style="mitre"))
@@ -386,6 +446,10 @@ def main():
                     help="skeleton: strokes that run past the opening join the frame (portraits)")
     ap.add_argument("--accent", type=float, default=d.accent,
                     help="extra height of class=accent artwork (third colour), mm")
+    ap.add_argument("--cells", type=int, choices=sorted(CLUSTERS), default=d.cells,
+                    help="grid cells fused into one tile, for big artwork: 2 domino, 3 triangle, 7 flower")
+    ap.add_argument("--logo-dx", type=float, default=0.0, help="move the artwork right, mm")
+    ap.add_argument("--logo-dy", type=float, default=0.0, help="move the artwork up, mm")
     a = ap.parse_args()
     opts = TileOptions(**{k: v for k, v in vars(a).items() if k not in ("svgs", "out")})
 
@@ -393,7 +457,7 @@ def main():
     for svg in a.svgs:
         name = service_name(svg)
         t = build_tile(svg, opts)
-        stem = a.out / f"{name}_{opts.style}"
+        stem = a.out / f"{name}_{opts.style}" if opts.cells == 1 else a.out / f"{name}_{opts.style}_{opts.cells}cell"
         stem.with_suffix(".stl").write_bytes(t.stl())
         stem.with_suffix(".3mf").write_bytes(t.threemf())
         preview(t.base_2d, t.top_2d, opts.flat, a.out / f"{name}_{opts.style}_preview.png",

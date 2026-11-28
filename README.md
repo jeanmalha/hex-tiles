@@ -185,6 +185,20 @@ uv run --with opencv-python-headless python icons/custom/trace.py art.png art.sv
 uv run hex_tiles.py art.svg --accent 1.0          # accent stands 1 mm taller: a second colour change
 ```
 
+### Big multi-cell tiles
+
+`--cells` fuses several grid cells into one tile for large artwork: `2` (domino),
+`3` (triangle, about 202 × 207 mm) or `7` (flower). Every outer edge keeps the
+tab or slot its cell would have, so the big tile locks into the wall like that
+many single tiles. `--logo` sets the artwork width and `--logo-dx/--logo-dy`
+move it. For example, a three-colour logo with the accent artwork 1 mm taller:
+
+```sh
+uv run hex_tiles.py logo.svg --cells 3 --logo 122 --logo-dx 6 --logo-dy -6
+```
+
+Brand logos (trademarks) go in `icons/brand/`, which is git-ignored.
+
 ## Repository layout
 
 | Path | What |
