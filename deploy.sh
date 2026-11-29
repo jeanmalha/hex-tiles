@@ -78,6 +78,10 @@ from pathlib import Path
 out = Path(sys.argv[1]); src = Path("icons/aws")
 for e in json.loads((src / "index.json").read_text()):
     shutil.copy(src / e["file"], out / f"{e['id']}.svg")
+featured = Path("icons/featured.json")   # same rule as app.py: skipped if the artwork is missing
+for e in json.loads(featured.read_text()) if featured.exists() else []:
+    if (Path("icons") / e["file"]).is_file():
+        shutil.copy(Path("icons") / e["file"], out / f"{e['id']}.svg")
 PY
 aws s3 sync "$STAGE/" "s3://$BUCKET/api/icons/" --region "$REGION" --delete \
   --content-type image/svg+xml --cache-control "public, max-age=86400" >/dev/null

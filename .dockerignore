@@ -6,3 +6,5 @@
 !app.py
 !web/**
 !icons/aws/**
+!icons/featured.json
+!icons/brand/**

@@ -199,6 +199,18 @@ uv run hex_tiles.py logo.svg --cells 3 --logo 122 --logo-dx 6 --logo-dy -6
 
 Brand logos (trademarks) go in `icons/brand/`, which is git-ignored.
 
+### Featured tiles on the site
+
+`icons/featured.json` lists big tiles to offer on the web page, pinned above the
+services in a **Featured** family. Each entry names its artwork (relative to
+`icons/`), its fixed shape (`cells`, `logo`, `logo_dx`, `logo_dy`, in mm for a
+100 mm tile, scaled with the tile size) and default colours (`colors`: base,
+rim + logo, accent). An entry whose artwork file is missing is skipped, so a
+fresh clone without `icons/brand/` just doesn't show it.
+
+A featured tile can be claimed like a service. With an accent, the page adds a
+third filament, a second colour change in the print guide and a three-part 3MF.
+
 ## Repository layout
 
 | Path | What |

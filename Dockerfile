@@ -8,7 +8,7 @@ RUN pip install --no-cache-dir -r requirements-lambda.txt
 
 COPY hex_tiles.py claims.py app.py ./
 COPY web ./web
-COPY icons/aws ./icons/aws
+COPY icons ./icons
 
 ENV PORT=8080 \
     AWS_LWA_READINESS_CHECK_PATH=/api/services \

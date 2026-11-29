@@ -1,0 +1,14 @@
+[
+  {
+    "id": "AWS-Logo",
+    "name": "AWS logo",
+    "category": "Featured",
+    "color": "#FF9900",
+    "file": "brand/aws-logo.svg",
+    "cells": 3,
+    "logo": 122,
+    "logo_dx": 6,
+    "logo_dy": -6,
+    "colors": ["#232f3e", "#efece6", "#ff9900"]
+  }
+]

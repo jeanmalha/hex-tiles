@@ -24,7 +24,7 @@ const params = Object.fromEntries(SLIDERS.map(s => [s.key, s.def]));
 const state = {
   services: [], byId: {}, category: "All", query: "",
   service: null, style: "skeleton", layout: "single", cam: "angle",
-  f1: "#232f3e", f2: null, // null → follow the service colour
+  f1: "#232f3e", f2: null, f3: null, // null → the service's own colour
   lh: 0.2, flh: 0.2,
   custom: false,            // shape unlocked away from the standard tile
   filter: "all",            // all | open | claimed | printed
@@ -40,7 +40,7 @@ function readUrl() {
   }
   if (q.get("style") === "raised") state.style = "raised";
   state.custom = !isStandard();
-  for (const k of ["f1", "f2"]) if (/^#[0-9a-f]{6}$/i.test(q.get(k) || "")) state[k] = q.get(k);
+  for (const k of ["f1", "f2", "f3"]) if (/^#[0-9a-f]{6}$/i.test(q.get(k) || "")) state[k] = q.get(k);
   return q.get("s");
 }
 function writeUrl() {
@@ -50,6 +50,7 @@ function writeUrl() {
   for (const s of SLIDERS) if (params[s.key] !== s.def) q.set(s.key, params[s.key]);
   q.set("f1", state.f1);
   if (state.f2) q.set("f2", state.f2);
+  if (state.f3) q.set("f3", state.f3);
   history.replaceState(null, "", `${location.pathname}?${q}`);
 }
 
@@ -127,7 +128,7 @@ function renderList() {
     .map(([s]) => s);
   const nodes = items.map((s, i) => {
     const b = document.createElement("button");
-    b.className = "svc" + (state.service?.id === s.id ? " on" : "");
+    b.className = "svc" + (s.featured ? " featured" : "") + (state.service?.id === s.id ? " on" : "");
     b.style.setProperty("--svc", s.color);
     b.style.animationDelay = `${Math.min(i, 24) * 12}ms`;
     b.setAttribute("role", "option");
@@ -135,7 +136,9 @@ function renderList() {
     b.title = s.name;
     b.dataset.id = s.id;
     b.innerHTML = `<img loading="lazy" alt="" src="/api/icons/${encodeURIComponent(s.id)}.svg"><span></span>`;
-    b.querySelector("span").textContent = s.name.replace(/^(Amazon|AWS) /, "");
+    b.querySelector("span").textContent = s.featured ? s.name : s.name.replace(/^(Amazon|AWS) /, "");
+    if (s.featured) b.insertAdjacentHTML("beforeend",
+      `<small class="tag">${s.cells}-cell big tile${s.accent ? " · 3 colours" : ""}</small>`);
     decorate(b, s.id);
     b.onclick = () => selectService(s.id);
     return b;
@@ -147,7 +150,7 @@ function renderList() {
     nodes.push(p);
   }
   listEl.replaceChildren(...nodes);
-  $("#service-count").textContent = `${items.length} of ${state.services.length} services`;
+  $("#service-count").textContent = `${items.length} of ${state.services.length} tiles`;
 }
 
 function selectService(id) {
@@ -162,7 +165,16 @@ function selectService(id) {
   $("#stage-name").textContent = s.name;
   $("#stage-category").textContent = s.category;
   $("#stage-icon").src = `/api/icons/${encodeURIComponent(s.id)}.svg`;
+  $("#fil3").hidden = !s.accent;
+  $("#dl-3mf-parts").textContent = `${s.accent ? 3 : 2} parts · AMS / MMU`;
+  // A big tile is already a cluster: the "Cluster ×3" preview only applies to single tiles.
+  const multi = (s.cells || 1) > 1;
+  for (const b of document.querySelectorAll("[data-layout]")) {
+    b.disabled = multi && b.dataset.layout === "cluster";
+    b.classList.toggle("on", multi ? b.dataset.layout === "single" : b.dataset.layout === state.layout);
+  }
   applyColours();
+  renderPause();
   writeUrl();   // keep ?s= so a reload or a shared link opens this service
   renderCrew();
   renderMine();
@@ -222,7 +234,7 @@ function swatchRow(el, key) {
     return b;
   };
   const nodes = [];
-  if (key === "f2") nodes.push(make("Service colour", "var(--svc-c)", "svc-colour"));
+  if (key === "f2" || key === "f3") nodes.push(make("Tile's own colour", `var(--svc-${key})`, "svc-colour"));
   for (const [n, h] of FILAMENTS) nodes.push(make(n, h));
   const custom = document.createElement("label");
   custom.className = "sw custom";
@@ -233,20 +245,28 @@ function swatchRow(el, key) {
   el.replaceChildren(...nodes);
 }
 
+// Featured tiles bring their own colours; otherwise colour 2 follows the service.
+function ownColours() {
+  const s = state.service;
+  return { c2: s?.colors?.[1] ?? s?.color ?? "#ff9900", c3: s?.colors?.[2] ?? "#ff9900" };
+}
 function colours() {
-  return { c1: state.f1, c2: state.f2 ?? state.service?.color ?? "#ff9900" };
+  const own = ownColours();
+  return { c1: state.f1, c2: state.f2 ?? own.c2, c3: state.f3 ?? own.c3 };
 }
 
 function applyColours() {
-  const { c1, c2 } = colours();
+  const { c1, c2, c3 } = colours(), own = ownColours();
   const root = document.documentElement.style;
   root.setProperty("--f1", c1);
   root.setProperty("--f2", c2);
-  root.setProperty("--svc-c", state.service?.color ?? "#ff9900");
+  root.setProperty("--svc-f2", own.c2);
+  root.setProperty("--svc-f3", own.c3);
   root.setProperty("--on-f2", luminance(c2) > 0.45 ? "#111" : "#fff");
   $("#spool1").style.setProperty("--c", c1);
   $("#spool2").style.setProperty("--c", c2);
-  for (const [id, key] of [["#sw1", "f1"], ["#sw2", "f2"]]) {
+  $("#spool3").style.setProperty("--c", c3);
+  for (const [id, key] of [["#sw1", "f1"], ["#sw2", "f2"], ["#sw3", "f3"]]) {
     for (const b of document.querySelectorAll(`${id} .sw`)) {
       const on = b.classList.contains("svc-colour") ? state[key] === null
         : b.dataset.hex && b.dataset.hex.toLowerCase() === (state[key] || "").toLowerCase();
@@ -254,7 +274,7 @@ function applyColours() {
       b.setAttribute("aria-checked", !!on);
     }
   }
-  viewer.setColours(c1, c2);
+  viewer.setColours(c1, c2, c3);
 }
 
 function luminance(hex) {
@@ -288,13 +308,21 @@ function renderPause() {
     return;
   }
   const n = Math.round(nBase);
-  const total = Math.ceil(1 + (top - flh) / lh - eps);
+  const accent = state.service?.accent || 0;
+  // Third colour: a second change once the rim + logo finish (base + relief, a whole
+  // number of layers above the first change, since relief is a multiple of 0.2).
+  const n2 = accent ? Math.round(1 + (top - flh) / lh) : 0;
+  const second = accent && Math.abs(1 + (top - flh) / lh - n2) < 1e-4;
+  const total = Math.ceil(1 + (top + accent - flh) / lh - eps);
   el.innerHTML = `
     <div class="big"><div class="layer">${n + 1}</div>
       <p>Pause / change filament <b>before layer ${n + 1}</b> — after the bridges finish at <b>${base.toFixed(2)} mm</b>.</p></div>
+    ${second ? `<div class="big"><div class="layer">${n2 + 1}</div>
+      <p>Change again to <b>colour 3</b> before layer ${n2 + 1}, after the rim and logo finish at <b>${top.toFixed(2)} mm</b>.</p></div>` : ""}
     <ul>
-      <li>Prusa / Bambu / Orca <b>layer ${n + 1} · ${(base + lh).toFixed(2)} mm</b></li>
-      <li>Cura Filament Change <b>Layer = ${n}</b></li>
+      ${second ? `<li>Prusa / Bambu / Orca <b>layers ${n + 1}, ${n2 + 1}</b></li>
+      <li>Cura Filament Change <b>Layer = ${n}, ${n2}</b></li>` : `<li>Prusa / Bambu / Orca <b>layer ${n + 1} · ${(base + lh).toFixed(2)} mm</b></li>
+      <li>Cura Filament Change <b>Layer = ${n}</b></li>`}
       <li>Total layers <b>${total}</b></li>
     </ul>`;
 }
@@ -337,7 +365,8 @@ async function rebuild() {
   const dl = [["#dl-stl", "tile.stl"], ["#dl-3mf", "tile.3mf"]];
   for (const [sel, part] of dl) { $(sel).href = `/api/tile/${id}/${part}?${q}`; $(sel).setAttribute("aria-disabled", "true"); }
   try {
-    const [b, t] = await Promise.all(["base.stl", "top.stl"].map(async part => {
+    const s = state.service, parts = ["base.stl", "top.stl", ...(s.accent ? ["accent.stl"] : [])];
+    const [b, t, a] = await Promise.all(parts.map(async part => {
       const r = await fetch(`/api/tile/${id}/${part}?${q}`, { signal: ctrl.signal });
       if (!r.ok) {
         const d = (await r.json().catch(() => ({}))).detail;
@@ -345,11 +374,12 @@ async function rebuild() {
       }
       return { buf: await r.arrayBuffer(), pieces: +r.headers.get("X-Tile-Pieces") };
     }));
-    const stats = viewer.show(b.buf, t.buf);
+    const stats = viewer.show(b.buf, t.buf, a?.buf, s.cells || 1);
     const g = v => (v / 1000 * DENSITY);
+    const grams = stats.v.map(g);
     $("#ro-size").textContent = `${stats.x.toFixed(0)} × ${stats.y.toFixed(0)} mm`;
     $("#ro-height").textContent = `${stats.z.toFixed(1)} mm`;
-    $("#ro-grams").textContent = `${(g(stats.v1) + g(stats.v2)).toFixed(0)} g · ${g(stats.v1).toFixed(0)}/${g(stats.v2).toFixed(0)}`;
+    $("#ro-grams").textContent = `${grams.reduce((x, y) => x + y).toFixed(0)} g · ${grams.map(x => x.toFixed(0)).join("/")}`;
     $("#ro-pieces").textContent = b.pieces === 1 ? "1 · solid" : `${b.pieces} · loose!`;
     for (const [sel] of dl) $(sel).removeAttribute("aria-disabled");
     setStatus_ui("", state.notice && Date.now() < state.notice.until ? state.notice.text : "Ready");
@@ -451,11 +481,12 @@ const viewer = (() => {
 
   const mat1 = new THREE.MeshStandardMaterial({ color: 0x232f3e, roughness: 0.55, metalness: 0.02 });
   const mat2 = new THREE.MeshStandardMaterial({ color: 0xff9900, roughness: 0.5, metalness: 0.02 });
+  const mat3 = new THREE.MeshStandardMaterial({ color: 0xff9900, roughness: 0.5, metalness: 0.02 });
   const group = new THREE.Group();
   group.rotation.x = -Math.PI / 2; // STL is Z-up
   scene.add(group);
   const loader = new STLLoader();
-  let geoms = null, layout = "single", flat = 100, first = true;
+  let geoms = null, layout = "single", flat = 100, cells = 1, span1 = 1.25, first = true;
 
   function volume(geo) {
     const p = geo.attributes.position.array;
@@ -471,13 +502,14 @@ const viewer = (() => {
   function place() {
     group.children.slice().forEach(m => group.remove(m));
     if (!geoms) return;
-    const offsets = layout === "cluster"
+    const offsets = layout === "cluster" && cells === 1
       ? [[0, 0], [flat * Math.cos(Math.PI / 6), flat * Math.sin(Math.PI / 6)], [0, flat]]
       : [[0, 0]];
     const cx = offsets.reduce((a, o) => a + o[0], 0) / offsets.length;
     const cy = offsets.reduce((a, o) => a + o[1], 0) / offsets.length;
     for (const [dx, dy] of offsets) {
-      for (const [g, m] of [[geoms[0], mat1], [geoms[1], mat2]]) {
+      for (const [g, m] of [[geoms[0], mat1], [geoms[1], mat2], [geoms[2], mat3]]) {
+        if (!g) continue;
         const mesh = new THREE.Mesh(g, m);
         mesh.position.set(dx - cx, dy - cy, 0);
         mesh.castShadow = mesh.receiveShadow = true;
@@ -487,7 +519,8 @@ const viewer = (() => {
   }
 
   function frame(cam) {
-    const span = (layout === "cluster" ? 2.1 : 1.25) * flat;
+    // span1: the single tile's largest side over its flat size (1.25 for a hexagon + tabs).
+    const span = (layout === "cluster" && cells === 1 ? 2.1 : span1) * flat;
     const tv = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
     const fit = Math.min(tv, tv * camera.aspect); // the tighter of vertical / horizontal
     const d = span / (2 * fit) * 1.45;
@@ -519,18 +552,24 @@ const viewer = (() => {
   })();
 
   return {
-    show(buf1, buf2) {
-      const g1 = loader.parse(buf1), g2 = loader.parse(buf2);
+    show(buf1, buf2, buf3, nCells = 1) {
+      const gs = [buf1, buf2, buf3].filter(Boolean).map(buf => loader.parse(buf));
       geoms?.forEach(g => g.dispose());
-      geoms = [g1, g2];
-      g1.computeBoundingBox(); g2.computeBoundingBox();
-      const bb = g1.boundingBox.clone().union(g2.boundingBox);
+      geoms = gs;
+      const bb = new THREE.Box3();
+      for (const g of gs) { g.computeBoundingBox(); bb.union(g.boundingBox); }
+      const x = bb.max.x - bb.min.x, y = bb.max.y - bb.min.y;
+      // Big tiles: centre the view on the tile and frame its whole footprint.
+      const reframe = first || nCells !== cells;
       flat = params.flat;
+      cells = nCells;
+      span1 = cells === 1 ? 1.25 : 1.12 * Math.max(x, y) / flat;
+      if (cells > 1) for (const g of gs) g.translate(-(bb.max.x + bb.min.x) / 2, -(bb.max.y + bb.min.y) / 2, 0);
       place();
-      if (first) { frame(state.cam); first = false; }
-      return { x: bb.max.x - bb.min.x, y: bb.max.y - bb.min.y, z: bb.max.z - bb.min.z, v1: volume(g1), v2: volume(g2) };
+      if (reframe) { frame(state.cam); first = false; }
+      return { x, y, z: bb.max.z - bb.min.z, v: gs.map(volume) };
     },
-    setColours(c1, c2) { mat1.color.set(c1); mat2.color.set(c2); },
+    setColours(c1, c2, c3) { mat1.color.set(c1); mat2.color.set(c2); mat3.color.set(c3); },
     setLayout(l) { layout = l; place(); frame(state.cam); },
     setCam(c) { if (c === "top") group.rotation.z = 0; frame(c); },
   };
@@ -934,6 +973,7 @@ for (const b of document.querySelectorAll("[data-filter]")) b.onclick = () => {
   onParamsChanged(); // apply slider limits to values that came from the URL
   swatchRow($("#sw1"), "f1");
   swatchRow($("#sw2"), "f2");
+  swatchRow($("#sw3"), "f3");
   renderPause();
   try {
     state.services = await (await fetch("/api/services")).json();
